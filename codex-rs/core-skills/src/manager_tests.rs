@@ -154,6 +154,11 @@ async fn skills_for_config_with_stack(
             .iter()
             .cloned()
             .map(|path| PluginSkillRoot {
+                plugin_root: path
+                    .parent()
+                    .map(|path| path.to_path_buf())
+                    .and_then(|path| AbsolutePathBuf::from_absolute_path_checked(path).ok())
+                    .unwrap_or_else(|| path.clone()),
                 path,
                 plugin_id: "test-plugin@test".to_string(),
             })
