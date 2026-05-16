@@ -64,6 +64,33 @@ pub(crate) use user_shell::execute_user_shell_command;
 
 const GRACEFULL_INTERRUPTION_TIMEOUT_MS: u64 = 100;
 
+fn new_task_span(
+    span_name: &'static str,
+    thread_id: &str,
+    turn_id: &str,
+    model: &str,
+    reasoning_effort: &str,
+) -> Span {
+    info_span!(
+        // Follow-up turns can be scheduled while the previous turn span is
+        // current. Keep each turn span rooted so file logs do not accumulate
+        // every previous turn in their formatted span context.
+        parent: None,
+        "turn",
+        otel.name = span_name,
+        thread.id = %thread_id,
+        turn.id = %turn_id,
+        model = %model,
+        codex.turn.reasoning_effort = %reasoning_effort,
+        codex.turn.token_usage.input_tokens = field::Empty,
+        codex.turn.token_usage.cached_input_tokens = field::Empty,
+        codex.turn.token_usage.non_cached_input_tokens = field::Empty,
+        codex.turn.token_usage.output_tokens = field::Empty,
+        codex.turn.token_usage.reasoning_output_tokens = field::Empty,
+        codex.turn.token_usage.total_tokens = field::Empty,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InterruptedTurnHistoryMarker {
     Disabled,
@@ -382,19 +409,13 @@ impl Session {
         // Task-owned turn spans keep a core-owned span open for the
         // full task lifecycle after the submission dispatch span ends.
         let reasoning_effort = turn_context.effective_reasoning_effort_for_tracing();
-        let task_span = info_span!(
-            "turn",
-            otel.name = span_name,
-            thread.id = %self.conversation_id,
-            turn.id = %turn_context.sub_id,
-            model = %turn_context.model_info.slug,
-            codex.turn.reasoning_effort = %reasoning_effort,
-            codex.turn.token_usage.input_tokens = field::Empty,
-            codex.turn.token_usage.cached_input_tokens = field::Empty,
-            codex.turn.token_usage.non_cached_input_tokens = field::Empty,
-            codex.turn.token_usage.output_tokens = field::Empty,
-            codex.turn.token_usage.reasoning_output_tokens = field::Empty,
-            codex.turn.token_usage.total_tokens = field::Empty,
+        let thread_id = self.conversation_id.to_string();
+        let task_span = new_task_span(
+            span_name,
+            &thread_id,
+            &turn_context.sub_id,
+            &turn_context.model_info.slug,
+            &reasoning_effort,
         );
         let handle = tokio::spawn(
             async move {

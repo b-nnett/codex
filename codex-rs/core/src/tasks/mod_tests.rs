@@ -1,5 +1,6 @@
 use super::emit_turn_memory_metric;
 use super::emit_turn_network_proxy_metric;
+use super::new_task_span;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_otel::SessionTelemetry;
@@ -15,6 +16,40 @@ use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
+use std::io;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use tracing_subscriber::fmt::writer::MakeWriter;
+
+#[derive(Clone)]
+struct TestLogWriter {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<'a> MakeWriter<'a> for TestLogWriter {
+    type Writer = TestLogWriterGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        TestLogWriterGuard {
+            buffer: Arc::clone(&self.buffer),
+        }
+    }
+}
+
+struct TestLogWriterGuard {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Write for TestLogWriterGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.buffer.lock().unwrap().flush()
+    }
+}
 
 fn test_session_telemetry() -> SessionTelemetry {
     let exporter = InMemoryMetricExporter::default();
@@ -36,6 +71,41 @@ fn test_session_telemetry() -> SessionTelemetry {
         SessionSource::Cli,
     )
     .with_metrics_without_metadata_tags(metrics)
+}
+
+#[test]
+fn task_span_does_not_inherit_current_span() {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_level(false)
+        .with_target(false)
+        .with_writer(TestLogWriter {
+            buffer: Arc::clone(&buffer),
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let outer_span = tracing::info_span!("outer", marker = "parent");
+    let _outer_guard = outer_span.enter();
+    let task_span = new_task_span(
+        "session_task.turn",
+        "thread-id",
+        "turn-id",
+        "gpt-test",
+        "high",
+    );
+    task_span.in_scope(|| tracing::info!("inside task span"));
+
+    let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("turn{otel.name=\"session_task.turn\""),
+        "missing task span in logs:\n{logs}"
+    );
+    assert!(
+        !logs.contains("outer{"),
+        "task span unexpectedly inherited the current span:\n{logs}"
+    );
 }
 
 fn find_metric<'a>(resource_metrics: &'a ResourceMetrics, name: &str) -> &'a Metric {
